@@ -1,0 +1,24 @@
+# ---- Lighthouse 审计产物（含页面快照与本地路径，不上传）----
+.lh-*.json
+lighthouse-report.html
+
+# ---- 本地验证脚本：硬编码了 C:/Users/86176 的绝对路径，换机器跑不了也不该泄露本地用户名 ----
+tools/check-brand.js
+tools/check-gl-upgrade.js
+tools/perf-probe.js
+tools/brand-desktop.png
+tools/brand-mobile.png
+
+# ---- 系统 / 编辑器临时文件 ----
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+
+# ---- 依赖目录（本项目为原生 HTML/CSS/JS，无 node_modules）----
+node_modules/
+
+# ---- 本地运行日志 ----
+*.log

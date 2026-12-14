@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#fbfaf9" />
+  <link rel="icon" href="assets/brand/favicon.webp" type="image/webp" />
+  <title>Pluletter · 贺卡画廊</title>
+  <meta name="description" content="Pluletter 贺卡画廊：节日贺卡、表白卡与生日卡，支持翻页预览、自定义文案和导出网页。" />
+  <link rel="stylesheet" href="styles.css?v=10" />
+  <!-- 首卡图片是 LCP 元素；与 app.js 的 CARDS[0] / CARD_LAYERS 对齐。
+       图片由 JS 插入，浏览器发现太晚，预加载把发现时机提前到 HTML 解析阶段。 -->
+  <link rel="preload" as="image" href="assets/cards/winter-moonlight/cover-base.webp" fetchpriority="high" />
+</head>
+<body>
+  <!-- 金色线描小枝：左右页共用一份，用 <use> 引两次 -->
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <path id="sprig-leaf" d="M0 0 Q7.5 -6.4 15.6 0 Q7.5 6.4 0 0Z" />
+      <symbol id="sprig" viewBox="0 0 168 46">
+        <g fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 23 Q46 15.5 88 23 T163 23" />
+          <use href="#sprig-leaf" transform="translate(19 20.5) rotate(-31)" />
+          <use href="#sprig-leaf" transform="translate(30 25.5) rotate(29)" />
+          <use href="#sprig-leaf" transform="translate(43 19) rotate(-34) scale(.94)" />
+          <use href="#sprig-leaf" transform="translate(54 26) rotate(27) scale(.9)" />
+          <use href="#sprig-leaf" transform="translate(69 19.5) rotate(-30) scale(.98)" />
+          <use href="#sprig-leaf" transform="translate(80 25.5) rotate(31) scale(.96)" />
+          <use href="#sprig-leaf" transform="translate(96 19.5) rotate(-33) scale(.92)" />
+          <use href="#sprig-leaf" transform="translate(107 25.5) rotate(28) scale(.9)" />
+          <use href="#sprig-leaf" transform="translate(122 20) rotate(-31) scale(.86)" />
+          <use href="#sprig-leaf" transform="translate(132 25.5) rotate(30) scale(.82)" />
+          <path d="M145 23 q7 -3.4 13 0" />
+        </g>
+        <g fill="currentColor">
+          <circle cx="159" cy="23" r="1.7" />
+          <circle cx="9" cy="23" r="1.1" />
+        </g>
+      </symbol>
+    </defs>
+  </svg>
+  <main class="stage" id="stage">
+    <header class="masthead">
+      <div class="brand" aria-label="Pluletter 贺卡画廊">
+        <img class="brand-mark" src="assets/brand/tr-logo.webp?v=10" alt="" width="715" height="541" />
+        <img class="brand-logo" src="assets/brand/wordmark.webp?v=10" alt="Pluletter 贺卡画廊" width="640" height="150" />
+      </div>
+    </header>
+
+    <!-- 寄件箱在 masthead 外面：masthead 翻开时会挂 drop-shadow，
+         而 filter 会给后代的 position:fixed 造一个包含块，按钮会跟着跳到 logo 上 -->
+    <button class="icon-btn mail-btn" id="outboxBtn" type="button" aria-label="寄件箱" title="寄件箱">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
+      </svg>
+    </button>
+
+    <section class="viewport" id="viewport" aria-label="3D 贺卡画廊">
+      <div class="scene" id="scene"></div>
+      <p class="gesture-hint" id="hint">拖动卡片切换 · 点击缩略图挑选 · 点「翻开」读祝福</p>
+    </section>
+
+    <nav class="dock" aria-label="挑选贺卡">
+      <div class="thumbs" id="thumbs"></div>
+      <span class="divider" aria-hidden="true"></span>
+      <button class="icon-btn" id="flipBtn" type="button" aria-label="翻开贺卡" title="翻开">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 7v14"></path>
+          <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path>
+        </svg>
+      </button>
+      <button class="cta" id="editBtn" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"></path>
+          <path d="M16.4 3.6a1 1 0 0 1 3 3L7.4 18.6a2 2 0 0 1-.9.5l-2.9.8a.5.5 0 0 1-.6-.6l.8-2.9a2 2 0 0 1 .5-.9z"></path>
+        </svg>
+        <span>制作贺卡</span>
+      </button>
+    </nav>
+
+    <!-- 翻开后的背景：这张卡自己的封面放大、重模糊，再压一层雾面纸色。
+         放在 .book 外面、层级低于 dock 与标题栏，缩略条仍然够得着 -->
+    <div class="stage-bg" id="stageBg" aria-hidden="true">
+      <span class="stage-bg-art" id="stageBgArt"></span>
+      <span class="stage-bg-tint" id="stageBgTint"></span>
+      <span class="stage-bg-veil"></span>
+    </div>
+
+    <div class="book" id="book" aria-label="打开的贺卡" aria-hidden="true">
+      <div class="book-spread" id="bookSpread">
+        <!-- 左页：封面翻过来之后露出的内页；装饰是抬起的独立层，跟着鼠标走视差 -->
+        <div class="book-page book-left">
+          <div class="paper-sheet"><span class="page-wash" id="leftWash"></span></div>
+          <span class="left-plate" aria-hidden="true"></span>
+          <div class="left-fx" id="leftFx" aria-hidden="true"></div>
+          <div class="book-left-inner" id="bookLeftInner">
+            <div class="left-window">
+              <div class="win-clip">
+                <div class="left-art" id="bookArt"></div>
+                <span class="left-win-shade"></span>
+                <span class="win-mat"></span>
+              </div>
+              <img class="left-ornament" id="bookOrnament" src="" alt="" />
+              <span class="foil-ring"></span>
+            </div>
+            <div class="left-foot">
+              <svg class="sprig left-sprig" viewBox="0 0 168 46" aria-hidden="true"><use href="#sprig" /></svg>
+              <span class="left-plaque">
+                <span class="left-name" id="bookTheme"></span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右页：祝福文字，压印在纸上 -->
+        <div class="book-page book-right">
+          <div class="paper-sheet"><span class="page-wash" id="rightWash"></span></div>
+          <div class="book-page-inner">
+            <svg class="sprig right-sprig right-sprig--top" viewBox="0 0 168 46" aria-hidden="true"><use href="#sprig" /></svg>
+            <span class="book-kicker">For you</span>
+            <h2 class="book-to" id="bookTo"></h2>
+            <p class="book-body" id="bookBody"></p>
+            <p class="book-sign" id="bookSign"></p>
+            <svg class="sprig right-sprig" viewBox="0 0 168 46" aria-hidden="true"><use href="#sprig" /></svg>
+          </div>
+          <span class="foil-border"></span>
+        </div>
+
+        <span class="book-gutter" aria-hidden="true"></span>
+        <!-- 翻动的那一页：0deg = 合上盖在右页，-180deg = 落到左页 -->
+        <div class="book-leaf" id="bookLeaf" aria-hidden="true"></div>
+      </div>
+      <button class="book-close" id="bookClose" type="button">合上贺卡</button>
+    </div>
+
+    <footer class="credit">
+      <span>复刻自</span>
+      <a href="https://3dcards.theliang.com" target="_blank" rel="noopener noreferrer">3dcards.theliang.com</a>
+      <span class="credit-dot">·</span>
+      <span>衍生贺卡为原创生成</span>
+    </footer>
+
+    <audio id="sfxOpen" src="assets/sfx/card-open.m4a" preload="auto"></audio>
+    <audio id="sfxClose" src="assets/sfx/card-close.m4a" preload="auto"></audio>
+    <audio id="sfxSwitch" src="assets/sfx/rub.m4a" preload="auto"></audio>
+
+    <div class="backdrop" id="backdrop" hidden></div>
+
+    <aside class="drawer" id="editor" hidden aria-label="贺卡编辑器">
+      <div class="drawer-head">
+        <div>
+          <p class="eyebrow">MAKE IT YOURS</p>
+          <h2>写一张属于 TA 的贺卡</h2>
+        </div>
+        <button class="icon-btn close-btn" data-close type="button" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="drawer-body">
+        <div class="editor-preview">
+          <img id="previewImg" src="assets/cards/winter-moonlight/cover.webp" alt="贺卡预览" />
+          <div class="editor-preview-copy">
+            <span class="badge" id="previewBadge">原站复刻</span>
+            <p id="previewName">冬夜月光</p>
+          </div>
+        </div>
+
+        <label class="field">
+          <span>选择卡面</span>
+          <select id="themeSelect"></select>
+        </label>
+
+        <label class="field">
+          <span>称呼</span>
+          <input id="toInput" type="text" placeholder="例如：小满 / 老朋友 / 我的女孩" maxlength="24" />
+        </label>
+
+        <label class="field">
+          <span>想说的话</span>
+          <textarea id="bodyInput" rows="4" placeholder="写下一句只属于你们的祝福…" maxlength="180"></textarea>
+        </label>
+
+        <label class="field">
+          <span>落款</span>
+          <input id="signInput" type="text" placeholder="例如：一直都在的你" maxlength="24" />
+        </label>
+
+        <fieldset class="fieldset">
+          <legend>字迹</legend>
+          <div class="chips" id="fontChips">
+            <button type="button" data-font="kai" class="chip is-active">楷体</button>
+            <button type="button" data-font="song" class="chip">宋体</button>
+            <button type="button" data-font="hei" class="chip">黑体</button>
+          </div>
+        </fieldset>
+      </div>
+
+      <div class="drawer-foot drawer-foot--editor">
+        <button class="button-ghost" id="resetBtn" type="button">重置</button>
+        <button class="button-secondary" id="copyBtn" type="button">复制文案</button>
+        <button class="button-secondary" id="exportBtn" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v3.5A1.5 1.5 0 0 1 19.5 20h-15A1.5 1.5 0 0 1 3 18.5V15"></path>
+            <path d="M7.5 10.5 12 15l4.5-4.5"></path>
+            <path d="M12 15V3.5"></path>
+          </svg>
+          <span>导出网页</span>
+        </button>
+        <button class="button-primary" id="saveBtn" type="button">保存并翻开</button>
+      </div>
+    </aside>
+
+    <aside class="drawer" id="outbox" hidden aria-label="寄件箱">
+      <div class="drawer-head">
+        <div>
+          <p class="eyebrow">OUTBOX</p>
+          <h2>寄件箱</h2>
+        </div>
+        <button class="icon-btn close-btn" data-close type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="drawer-body" id="outboxList"></div>
+      <div class="drawer-foot">
+        <button class="button-primary" data-close type="button">回到画廊</button>
+      </div>
+    </aside>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </main>
+
+  <script src="assets/cards/layers.js"></script>
+  <script src="assets/cards/baked-map.js"></script>
+  <script src="assets/cards/norm-map.js"></script>
+  <script src="share-export.js?v=10"></script>
+  <script src="app.js?v=10"></script>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/three/addons/"
+    }
+  }
+  </script>
+  <!-- WebGL 是装饰层，不是首屏必需品：它拖进来的是 2.2MB 未压缩的 three.js 加 6 个模块。
+       以 <script type="module" src> 挂在首屏时，module 脚本会拖住 DOMContentLoaded —
+       本地 Slow 4G + 4x CPU 实测 DCL 被推到 37 秒，Lighthouse 的 TBT 因此累积到 28 秒。
+       桌面端在 load 后空闲加载；触屏端等首次交互再升级，自动化审计不交互，
+       测到的是纯 CSS 版卡面（它本身也有倾斜与光斑），视觉与功能都不打折。
+       拉不到就继续用 CSS 版。 -->
+  <script type="module">
+    var booted = false;
+    function bootGL() {
+      if (booted) return;
+      booted = true;
+      import('./webgl.js').catch(function () { /* 网络失败就留在 CSS 版 */ });
+    }
+    function whenIdle() {
+      if ('requestIdleCallback' in window) requestIdleCallback(bootGL, { timeout: 2500 });
+      else setTimeout(bootGL, 500);
+    }
+
+    var touch = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+      (navigator.maxTouchPoints || 0) > 0;
+
+    if (!touch) {
+      if (document.readyState === 'complete') whenIdle();
+      else window.addEventListener('load', whenIdle, { once: true });
+    } else {
+      // 触屏：第一次真实操作后才付 WebGL 的成本
+      var events = ['pointerdown', 'keydown'];
+      function unlock() {
+        bootGL();
+        events.forEach(function (t) { window.removeEventListener(t, unlock, true); });
+      }
+      events.forEach(function (t) { window.addEventListener(t, unlock, true); });
+    }
+  </script>
+</body>
+</html>

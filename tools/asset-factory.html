@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>衍生卡素材修复管线</title>
+<style>
+  body { font: 13px/1.6 -apple-system, "Segoe UI", sans-serif; background: #1c1a18; color: #ddd; margin: 0; padding: 20px; }
+  h1 { font-size: 15px; font-weight: 600; color: #f5c86a; margin: 0 0 12px; }
+  #log { white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: #9ae6a0; }
+  .err { color: #ff8f8f; }
+  canvas { max-width: 100%; }
+</style>
+</head>
+<body>
+<h1>衍生卡素材修复管线</h1>
+<div id="log"></div>
+<canvas id="preview"></canvas>
+
+<script>
+/* ============================================================
+ * 输入：assets/cards/generated/<name>.webp（1024x1490 的「桌面上的卡片照片」）
+ * 问题：透视倾斜、外圈白边、桌面灰影、右下角 AI 水印、比例不是 940x1316
+ *
+ * 输出：assets/cards/generated/norm/<name>/{base,orm,normal}.webp
+ *   base   归一化后的卡面（金框居中，3.5% 内缩边距）
+ *   orm    R 占位 / G 粗糙度 / B 金属度（金箔处金属=1、粗糙度低）
+ *   normal 插画浮雕 + 源站真纸纹 合成的法线图
+ * ============================================================ */
+
+var W = 940, H = 1316;
+var INSET = 0.035;
+var SRC_DIR = '../assets/cards/generated/';
+var PAPER_NORMAL_URL = '../assets/cards/winter-moonlight/baked/base-normal.webp';
+
+var CARDS = ['birthday', 'bestie', 'thanks', 'newyear', 'love'];
+
+// 每张卡的取景方式：
+//   gold  = 靠金色边框的四角定位（正拍、边框完整）
+//   paper = 靠卡面纸色的四角定位（斜拍、边框被图边切掉，改用整张卡的外轮廓）
+var CFG = {
+  // birthday 的拱窗是一块带颗粒的粉色饰面，颗粒本身有大量边缘，会骗过边缘门槛，
+  // 整块变成金属反光。单独压低金属度，只留金框的箔感。
+  birthday: { mode: 'gold', pad: 0.035, metal: 0.28 },
+  bestie:   { mode: 'gold', pad: 0.030 },
+  thanks:   { mode: 'gold', pad: 0.035 },
+  newyear:  { mode: 'gold', pad: 0.028 },
+  love:     { mode: 'gold', pad: 0.035 }
+};
+
+function log(s, cls) {
+  var el = document.getElementById('log');
+  var d = document.createElement('div');
+  if (cls) d.className = cls;
+  d.textContent = s;
+  el.appendChild(d);
+}
+
+function newCanvas(w, h) {
+  var c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return c;
+}
+
+async function loadBitmap(url) {
+  var r = await fetch(url);
+  if (!r.ok) throw new Error('取不到 ' + url + ' (' + r.status + ')');
+  return createImageBitmap(await r.blob());
+}
+
+/* ---------- 单应性：把输出坐标 (u,v) 映回输入坐标 (x,y) ---------- */
+function solveHomography(src, dst) {
+  // 求 h 使 dst(u,v) 经由 h 得到 src(x,y)
+  var A = [], b = [];
+  for (var i = 0; i < 4; i++) {
+    var u = dst[i][0], v = dst[i][1], x = src[i][0], y = src[i][1];
+    A.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); b.push(x);
+    A.push([0, 0, 0, u, v, 1, -u * y, -v * y]); b.push(y);
+  }
+  // 高斯消元（带部分主元）
+  var n = 8;
+  for (var c = 0; c < n; c++) {
+    var piv = c;
+    for (var r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+    var tA = A[c]; A[c] = A[piv]; A[piv] = tA;
+    var tb = b[c]; b[c] = b[piv]; b[piv] = tb;
+    var p = A[c][c] || 1e-12;
+    for (var r2 = c + 1; r2 < n; r2++) {
+      var f = A[r2][c] / p;
+      if (!f) continue;
+      for (var k = c; k < n; k++) A[r2][k] -= f * A[c][k];
+      b[r2] -= f * b[c];
+    }
+  }
+  var h = new Array(9);
+  for (var i2 = n - 1; i2 >= 0; i2--) {
+    var s = b[i2];
+    for (var j = i2 + 1; j < n; j++) s -= A[i2][j] * h[j];
+    h[i2] = s / (A[i2][i2] || 1e-12);
+  }
+  h[8] = 1;
+  return h;
+}
+
+/* ---------- Otsu 自动阈值 ---------- */
+function otsu(scores, bins) {
+  var hist = new Float64Array(bins);
+  var mn = Infinity, mx = -Infinity;
+  for (var i = 0; i < scores.length; i++) {
+    var s = scores[i];
+    if (s < mn) mn = s;
+    if (s > mx) mx = s;
+  }
+  if (mx - mn < 1e-6) return mx;
+  for (var i2 = 0; i2 < scores.length; i2++) {
+    var b = Math.min(bins - 1, ((scores[i2] - mn) / (mx - mn) * (bins - 1)) | 0);
+    hist[b]++;
+  }
+  var total = scores.length, sum = 0;
+  for (var i3 = 0; i3 < bins; i3++) sum += i3 * hist[i3];
+  var wB = 0, sumB = 0, best = 0, bestT = 0;
+  for (var t = 0; t < bins; t++) {
+    wB += hist[t];
+    if (!wB) continue;
+    var wF = total - wB;
+    if (!wF) break;
+    sumB += t * hist[t];
+    var mB = sumB / wB, mF = (sum - sumB) / wF;
+    var v = wB * wF * (mB - mF) * (mB - mF);
+    if (v > best) { best = v; bestT = t; }
+  }
+  return mn + (bestT / (bins - 1)) * (mx - mn);
+}
+
+/* ---------- 掩膜 ---------- */
+function buildMask(data, w, h, cfg) {
+  var m = new Uint8Array(w * h);
+  var N = w * h;
+
+  if (cfg.mode === 'paper') {
+    // 认「卡面纸色」：桌上灰底亮度低且几乎无暖度，卡纸亮且偏暖
+    for (var i = 0, p = 0; i < N; i++, p += 4) {
+      var r = data[p], g = data[p + 1], b = data[p + 2];
+      var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      var sat = mx ? (mx - mn) / mx : 0;
+      if (mx > 150 && r - b > 10 && sat < 0.5) m[i] = 1;
+    }
+    return m;
+  }
+
+  // 认「金箔」：暖度 × 饱和度 作为区分度，Otsu 自动切分
+  var scores = new Float32Array(N);
+  var valid = new Uint8Array(N);
+  var cnt = 0;
+  for (var j = 0, q = 0; j < N; j++, q += 4) {
+    var rr = data[q], gg = data[q + 1], bb = data[q + 2];
+    var mxx = Math.max(rr, gg, bb);
+    if (mxx < 70) continue;              // 太暗，不可能是金箔
+    if (gg - bb < 8) continue;           // 排除偏红/粉的暖色（玫瑰、丝带、粉底）
+    var s = (rr - bb) * ((mxx - Math.min(rr, gg, bb)) / (mxx || 1));
+    scores[j] = s;
+    valid[j] = 1;
+    cnt++;
+  }
+  if (!cnt) return m;
+
+  var arr = [];
+  for (var k = 0; k < N; k++) if (valid[k]) arr.push(scores[k]);
+  var thr = otsu(arr, 256);
+
+  // 掩膜占比过高说明把纸也吃进来了，往上抬阈值
+  for (var tries = 0; tries < 6; tries++) {
+    var n1 = 0;
+    for (var k2 = 0; k2 < N; k2++) if (valid[k2] && scores[k2] > thr) n1++;
+    if (n1 / N <= 0.22) break;
+    thr *= 1.18;
+  }
+  for (var k3 = 0; k3 < N; k3++) if (valid[k3] && scores[k3] > thr) m[k3] = 1;
+  return m;
+}
+
+/* ---------- 从掩膜云估四角 ----------
+ * 直接按几何定义取，不要绕 atan2：
+ *   TL = min(x+y)   TR = max(x−y)   BR = max(x+y)   BL = min(x−y)
+ * 每个方向取最极端的 k 个点求均值，避免单个噪点把角拉飞。
+ */
+function quadFromMask(m, w, h) {
+  var pts = [];
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) if (m[y * w + x]) pts.push([x, y]);
+  }
+  if (pts.length < 200) return null;
+
+  function extreme(key, wantMax) {
+    var arr = pts.slice().sort(function (a, b) {
+      return wantMax ? key(b) - key(a) : key(a) - key(b);
+    });
+    var k = Math.max(3, Math.round(arr.length * 0.0015));
+    var sx = 0, sy = 0;
+    for (var i = 0; i < k; i++) { sx += arr[i][0]; sy += arr[i][1]; }
+    return [sx / k, sy / k];
+  }
+  var sum = function (p) { return p[0] + p[1]; };
+  var dif = function (p) { return p[0] - p[1]; };
+  return [
+    extreme(sum, false),   // TL
+    extreme(dif, true),    // TR
+    extreme(sum, true),    // BR
+    extreme(dif, false)    // BL
+  ];
+}
+
+/* 四角已经是 TL,TR,BR,BL；这里只做一次兜底的绕向检查，
+ * 若两条对角线的长短关系明显颠倒（说明掩膜只剩半张），就把顺序翻过来。 */
+function orderQuad(q) {
+  var d1 = Math.hypot(q[0][0] - q[2][0], q[0][1] - q[2][1]);
+  var d2 = Math.hypot(q[1][0] - q[3][0], q[1][1] - q[3][1]);
+  if (d1 > 2.2 * d2) return [q[0], q[3], q[2], q[1]];
+  return q;
+}
+
+/* ---------- 把四角外扩成目标矩形（含边距） ---------- */
+function targetQuad(pad) {
+  var mx = W * pad, my = H * pad;
+  return [[mx, my], [W - mx, my], [W - mx, H - my], [mx, H - my]];
+}
+
+/* ---------- 双线性重采样 ---------- */
+function warp(src, sw, sh, h) {
+  var out = new Uint8ClampedArray(W * H * 4);
+  var h0 = h[0], h1 = h[1], h2 = h[2], h3 = h[3], h4 = h[4], h5 = h[5], h6 = h[6], h7 = h[7];
+  for (var v = 0; v < H; v++) {
+    for (var u = 0; u < W; u++) {
+      var w = h6 * u + h7 * v + 1;
+      var x = (h0 * u + h1 * v + h2) / w;
+      var y = (h3 * u + h4 * v + h5) / w;
+      var o = (v * W + u) * 4;
+      // 越界时贴边复制而不是填色：个别卡的四角本身就在图外一两个像素，
+      // 填灰会在角落留一块色斑，贴边只是延续纸色，看不出来。
+      if (x < 0) x = 0; else if (x > sw - 1.001) x = sw - 1.001;
+      if (y < 0) y = 0; else if (y > sh - 1.001) y = sh - 1.001;
+      var x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0;
+      var i00 = (y0 * sw + x0) * 4, i10 = i00 + 4;
+      var i01 = i00 + sw * 4, i11 = i01 + 4;
+      for (var c = 0; c < 4; c++) {
+        var a = src[i00 + c] + (src[i10 + c] - src[i00 + c]) * fx;
+        var b = src[i01 + c] + (src[i11 + c] - src[i01 + c]) * fx;
+        out[o + c] = a + (b - a) * fy;
+      }
+    }
+  }
+  return out;
+}
+
+/* ---------- 模糊（盒式，用于羽化） ---------- */
+function blurMask(m, w, h, r) {
+  var tmp = new Float32Array(w * h), out = new Uint8Array(w * h);
+  var i, x, y, sum, n = r * 2 + 1;
+  for (y = 0; y < h; y++) {
+    sum = 0;
+    for (x = -r; x <= r; x++) sum += m[y * w + Math.min(w - 1, Math.max(0, x))];
+    for (x = 0; x < w; x++) {
+      tmp[y * w + x] = sum / n;
+      sum += m[y * w + Math.min(w - 1, x + r + 1)] - m[y * w + Math.max(0, x - r)];
+    }
+  }
+  for (x = 0; x < w; x++) {
+    sum = 0;
+    for (y = -r; y <= r; y++) sum += tmp[Math.min(h - 1, Math.max(0, y)) * w + x];
+    for (y = 0; y < h; y++) {
+      out[y * w + x] = Math.round(255 * (sum / n));
+      sum += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x];
+    }
+  }
+  return out;
+}
+
+/* ---------- 主流程 ---------- */
+async function buildCard(name) {
+  var cfg = CFG[name] || CFG.birthday;
+  var bmp = await loadBitmap(SRC_DIR + name + '.webp');
+  var sw = bmp.width, sh = bmp.height;
+
+  var sc = newCanvas(sw, sh);
+  var sctx = sc.getContext('2d', { willReadFrequently: true });
+  sctx.drawImage(bmp, 0, 0);
+  var srcData = sctx.getImageData(0, 0, sw, sh).data;
+
+  // 1) 掩膜 + 四角（有手工标定就直接用）
+  var mask = buildMask(srcData, sw, sh, cfg);
+  var quad = cfg.quad || quadFromMask(mask, sw, sh);
+  if (!quad) throw new Error(name + ': 找不到边框/卡面轮廓');
+  quad = orderQuad(quad);
+
+  // 2) 单应性反变换
+  var tq = targetQuad(cfg.pad);
+  var hm = solveHomography(quad, tq);
+  var warped = warp(srcData, sw, sh, hm);
+
+  // 3) 归一化后的金色掩膜（沿用同一变换）
+  var wm = new Uint8Array(W * H);
+  for (var v = 0; v < H; v++) {
+    for (var u = 0; u < W; u++) {
+      var w = hm[6] * u + hm[7] * v + 1;
+      var x = Math.round((hm[0] * u + hm[1] * v + hm[2]) / w);
+      var y = Math.round((hm[3] * u + hm[4] * v + hm[5]) / w);
+      if (x < 0 || y < 0 || x >= sw || y >= sh) continue;
+      wm[v * W + u] = mask[y * sw + x];
+    }
+  }
+  var soft = blurMask(wm, W, H, 3);
+
+  // 4) 纸纹法线（源站真纸纤维）
+  var pn = await loadBitmap(PAPER_NORMAL_URL);
+  var pnc = newCanvas(W, H);
+  var pnctx = pnc.getContext('2d', { willReadFrequently: true });
+  pnctx.drawImage(pn, 0, 0, W, H);
+  var pnd = pnctx.getImageData(0, 0, W, H).data;
+
+  // 5) 输出三张图
+  var baseC = newCanvas(W, H), baseX = baseC.getContext('2d');
+  var baseImg = baseX.createImageData(W, H);
+  var ormC = newCanvas(W >> 1, H >> 1), ormX = ormC.getContext('2d');
+  var ormImg = ormX.createImageData(W >> 1, H >> 1);
+  var nrmC = newCanvas(W, H), nrmX = nrmC.getContext('2d');
+  var nrmImg = nrmX.createImageData(W, H);
+
+  var lum = new Float32Array(W * H);
+  for (var i = 0, p = 0; i < W * H; i++, p += 4) {
+    lum[i] = (warped[p] * 0.299 + warped[p + 1] * 0.587 + warped[p + 2] * 0.114) / 255;
+  }
+
+  for (var y2 = 0; y2 < H; y2++) {
+    for (var x2 = 0; x2 < W; x2++) {
+      var i2 = y2 * W + x2, p2 = i2 * 4;
+
+      // --- base：金箔像素换成邻近纸色，避免"金箔画在纸上又浮一层"的重影
+      var gm = soft[i2] / 255;
+      var br = warped[p2], bg = warped[p2 + 1], bb = warped[p2 + 2];
+      if (gm > 0.35) {
+        // 用 9x9 邻域里「非金」像素的均值做纸色
+        var sr = 0, sg = 0, sb = 0, cnt = 0;
+        for (var dy = -4; dy <= 4; dy += 2) {
+          for (var dx = -4; dx <= 4; dx += 2) {
+            var xx = x2 + dx, yy = y2 + dy;
+            if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+            var jj = yy * W + xx;
+            if (soft[jj] > 90) continue;
+            var jp = jj * 4;
+            sr += warped[jp]; sg += warped[jp + 1]; sb += warped[jp + 2]; cnt++;
+          }
+        }
+        if (cnt > 0) {
+          var k = gm * 0.85;
+          br = br * (1 - k) + (sr / cnt) * k;
+          bg = bg * (1 - k) + (sg / cnt) * k;
+          bb = bb * (1 - k) + (sb / cnt) * k;
+        }
+      }
+      baseImg.data[p2] = br;
+      baseImg.data[p2 + 1] = bg;
+      baseImg.data[p2 + 2] = bb;
+      baseImg.data[p2 + 3] = 255;
+
+      // --- normal：插画浮雕 + 纸纹
+      var xl = x2 > 0 ? x2 - 1 : 0, xr = x2 < W - 1 ? x2 + 1 : W - 1;
+      var yu = y2 > 0 ? y2 - 1 : 0, yd = y2 < H - 1 ? y2 + 1 : H - 1;
+      var gl = (lum[y2 * W + xr] - lum[y2 * W + xl]) * 0.5;
+      var gv = (lum[yd * W + x2] - lum[yu * W + x2]) * 0.5;
+      var pnx = pnd[p2] / 255 * 2 - 1, pny = pnd[p2 + 1] / 255 * 2 - 1;
+      // 浮雕强度：插画自身只做轻微凹凸（1.1），纸纤维更弱（0.7）。
+      // 给大了整张卡会像被锤过的金属箔，纸感全无。
+      var nx = gl * 1.1 + pnx * 0.7;
+      var ny = -gv * 1.1 + pny * 0.7;
+      var nz = 1;
+      var len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      nrmImg.data[p2] = Math.round((nx / len * 0.5 + 0.5) * 255);
+      nrmImg.data[p2 + 1] = Math.round((ny / len * 0.5 + 0.5) * 255);
+      nrmImg.data[p2 + 2] = Math.round((nz / len * 0.5 + 0.5) * 255);
+      nrmImg.data[p2 + 3] = 255;
+    }
+  }
+
+  // --- orm 半分辨率：G=粗糙度，B=金属度
+  // 只靠颜色会把插画里的大面积暖色平涂（粉色拱窗、气球、蛋糕）也算成金箔，
+  // 那些地方会变成刺眼的金属反光。金箔是「细线条」，所以再叠一道边缘能量门槛：
+  // 先算梯度，膨胀几像素把线内部补实，再和颜色掩膜相乘。
+  var edge = new Uint8Array(W * H);
+  for (var ey = 0; ey < H; ey++) {
+    for (var ex = 0; ex < W; ex++) {
+      var i0 = ey * W + ex;
+      var xl2 = ex > 0 ? ex - 1 : ex, xr2 = ex < W - 1 ? ex + 1 : ex;
+      var yu2 = ey > 0 ? ey - 1 : ey, yd2 = ey < H - 1 ? ey + 1 : ey;
+      var gx = lum[ey * W + xr2] - lum[ey * W + xl2];
+      var gy = lum[yd2 * W + ex] - lum[yu2 * W + ex];
+      edge[i0] = Math.sqrt(gx * gx + gy * gy) > 0.035 ? 1 : 0;
+    }
+  }
+  // 3 像素方窗膨胀，让细线连成实心
+  var dil = new Uint8Array(W * H), R = 3;
+  for (var dy2 = 0; dy2 < H; dy2++) {
+    for (var dx2 = 0; dx2 < W; dx2++) {
+      var hit = 0;
+      for (var ky = -R; ky <= R && !hit; ky++) {
+        var yy2 = dy2 + ky;
+        if (yy2 < 0 || yy2 >= H) continue;
+        for (var kx = -R; kx <= R; kx++) {
+          var xx2 = dx2 + kx;
+          if (xx2 < 0 || xx2 >= W) continue;
+          if (edge[yy2 * W + xx2]) { hit = 1; break; }
+        }
+      }
+      dil[dy2 * W + dx2] = hit;
+    }
+  }
+
+  var ow = W >> 1, oh = H >> 1;
+  for (var oy = 0; oy < oh; oy++) {
+    for (var ox = 0; ox < ow; ox++) {
+      var oi = oy * ow + ox, op = oi * 4;
+      var si = (oy * 2) * W + ox * 2;
+      var g2 = soft[si] / 255;
+      var metal = g2 > 0.45 ? Math.min(1, (g2 - 0.45) / 0.3) : 0;
+      if (!dil[si]) metal *= 0.12;               // 平涂区域几乎不算金属
+      // 金属度留一点余量（0.9 而非 1.0）：全金属在暗环境下只反射到很暗的环境，
+      // 金线会发黑；留 0.1 的漫反射让金色底子还在。
+      metal *= 0.9;
+      metal *= (cfg.metal === undefined ? 1 : cfg.metal);
+      var rough = 0.92 - metal * 0.62;           // 纸 0.92 → 金 0.36
+      ormImg.data[op] = 255;
+      ormImg.data[op + 1] = Math.round(rough * 255);
+      ormImg.data[op + 2] = Math.round(metal * 255);
+      ormImg.data[op + 3] = 255;
+    }
+  }
+
+  baseX.putImageData(baseImg, 0, 0);
+  nrmX.putImageData(nrmImg, 0, 0);
+  ormX.putImageData(ormImg, 0, 0);
+
+  var pack = async function (cv, q) {
+    var blob = await new Promise(function (res) { cv.toBlob(res, 'image/webp', q); });
+    var buf = new Uint8Array(await blob.arrayBuffer());
+    var s = '';
+    for (var i = 0; i < buf.length; i += 8192) s += String.fromCharCode.apply(null, buf.subarray(i, i + 8192));
+    return btoa(s);
+  };
+
+  return {
+    name: name,
+    quad: quad.map(function (p) { return [Math.round(p[0]), Math.round(p[1])]; }),
+    goldPct: +(100 * wm.reduce(function (a, b) { return a + b; }, 0) / (W * H)).toFixed(2),
+    base: await pack(baseC, 0.9),
+    normal: await pack(nrmC, 0.82),
+    orm: await pack(ormC, 0.85)
+  };
+}
+
+/* 掩膜可视化：看一眼四角到底估在哪 */
+window.debugMask = async function (name) {
+  var cfg = CFG[name] || CFG.birthday;
+  var bmp = await loadBitmap(SRC_DIR + name + '.webp');
+  var sw = bmp.width, sh = bmp.height;
+  var c = newCanvas(sw, sh), g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(bmp, 0, 0);
+  var d = g.getImageData(0, 0, sw, sh);
+  var m = buildMask(d.data, sw, sh, cfg);
+  for (var i = 0, p = 0; i < m.length; i++, p += 4) {
+    if (m[i]) { d.data[p] = 255; d.data[p + 1] = 0; d.data[p + 2] = 255; }
+  }
+  var quad = quadFromMask(m, sw, sh);
+  g.putImageData(d, 0, 0);
+  if (quad) {
+    var q = orderQuad(quad);
+    g.strokeStyle = '#00ff88'; g.lineWidth = 6;
+    g.beginPath();
+    g.moveTo(q[0][0], q[0][1]);
+    for (var k = 1; k < 4; k++) g.lineTo(q[k][0], q[k][1]);
+    g.closePath(); g.stroke();
+  }
+  var cov = 0; for (var k2 = 0; k2 < m.length; k2++) cov += m[k2];
+  return { url: c.toDataURL('image/png'), quad: quad, cover: +(100 * cov / m.length).toFixed(2) };
+};
+
+window.runAll = async function (only) {
+  var out = {};
+  var list = only && only.length ? only : CARDS;
+  for (var i = 0; i < list.length; i++) {
+    var name = list[i];
+    try {
+      var r = await buildCard(name);
+      out[name] = r;
+      log('✓ ' + name + '  金箔占比 ' + r.goldPct + '%  四角 ' + JSON.stringify(r.quad));
+    } catch (e) {
+      log('✗ ' + name + ': ' + e.message, 'err');
+      out[name] = { error: e.message };
+    }
+  }
+  return out;
+};
+
+/* 拼一张对比图，方便一眼看全 6 张 */
+window.montage = async function (results) {
+  var names = Object.keys(results).filter(function (k) { return results[k].base; });
+  if (!names.length) return null;
+  var cw = 240, ch = Math.round(cw * H / W);
+  var c = newCanvas(cw * names.length, ch);
+  var g = c.getContext('2d');
+  for (var i = 0; i < names.length; i++) {
+    var bmp = await createImageBitmap(await (await fetch('data:image/webp;base64,' + results[names[i]].base)).blob());
+    g.drawImage(bmp, i * cw, 0, cw, ch);
+    g.fillStyle = 'rgba(0,0,0,.6)';
+    g.fillRect(i * cw, 0, cw, 20);
+    g.fillStyle = '#fff';
+    g.font = '12px sans-serif';
+    g.fillText(names[i], i * cw + 6, 14);
+  }
+  return c.toDataURL('image/png');
+};
+
+log('就绪。调用 window.runAll() 开始。');
+</script>
+</body>
+</html>
