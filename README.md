@@ -4,6 +4,13 @@
 
 本地可运行的贺卡画廊：复刻了 `3dcards.theliang.com` 的视觉与交互，并在同一套设计语言下增加了 5 张原创主题贺卡（共 9 张）。
 
+## 在线预览
+
+- **GitHub Pages**：<https://timelyrain017.github.io/pluletter/>
+- **源码仓库**：<https://github.com/TimelyRain017/pluletter>
+
+线上版本功能完整（包括「导出网页」），因为图片走同源 `fetch`；只有直接用 `file://` 双击打开本地文件时导出会被浏览器拦。
+
 ## 运行
 
 不需要安装依赖，也不需要构建。两种方式任选：
@@ -284,5 +291,18 @@ npx -y lighthouse@12 http://127.0.0.1:8899/index.html \
 node tools/perf-probe.js          # 真实 DCL / LCP 序列
 node tools/check-gl-upgrade.js    # 触屏与桌面的 WebGL 升级路径
 ```
+
+## GitHub Pages 部署
+
+仓库已启用 Pages：`master` 分支 / 根目录，强制 HTTPS，构建类型为 legacy（纯静态，无 Jekyll 主题）。以后 `git push` 到 `master` 会自动重新构建发布，不需要手动操作。
+
+查看部署状态：
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  https://api.github.com/repos/TimelyRain017/pluletter/pages
+```
+
+`status` 为 `built` 表示线上已是最新提交。
 
 
