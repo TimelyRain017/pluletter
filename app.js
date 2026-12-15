@@ -222,84 +222,104 @@
     return 'rgba(' + ((v >> 16) & 255) + ', ' + ((v >> 8) & 255) + ', ' + (v & 255) + ', ' + a + ')';
   }
 
-  function build() {
-    CARDS.forEach(function (_, i) {
-      var el = document.createElement('article');
-      el.className = 'card';
-      el.dataset.index = String(i);
-      var layers = window.CARD_LAYERS && window.CARD_LAYERS[CARDS[i].id];
-      var frontSrc = layers ? layers.base : CARDS[i].cover;
-      el.innerHTML =
-        '<div class="card-tilt"><div class="card-inner">' +
-          '<div class="card-face card-front">' +
-            '<div class="card-sheet">' +
-              '<img class="card-base" src="' + frontSrc + '" alt="' + CARDS[i].name + '贺卡" draggable="false" decoding="async"' +
-                (i === active ? ' fetchpriority="high"' : '') + ' />' +
-              '<div class="card-light"></div>' +
-              '<div class="card-sheen"></div>' +
-            '</div>' +
-            '<div class="card-layers"></div>' +
-            '<div class="card-caption"></div>' +
-          '</div>' +
-          '<div class="card-face card-back">' +
-            '<div class="back-paper">' +
-              '<span class="back-kicker">For you</span>' +
-              '<h2 class="back-title"></h2>' +
-              '<p class="back-line"></p>' +
-              '<p class="back-sign"></p>' +
-            '</div>' +
-          '</div>' +
-        '</div></div>';
-      if (layers) {
-        var front = el.querySelector('.card-layers');
-        var size = layers.size || [940, 1316];
-        layers.items.forEach(function (item, k) {
-          front.appendChild(makeLayer(item.src, {
-            left: item.x / size[0] * 100 + '%',
-            top: item.y / size[1] * 100 + '%',
-            width: item.w / size[0] * 100 + '%',
-            height: item.h / size[1] * 100 + '%'
-          }, item.lift, item.bob, k));
-        });
-      } else {
-        // 衍生贺卡没有源站分层，用金箔星片做几层浮起装饰，保持同一个材质系统
-        var orn = el.querySelector('.card-layers');
-        (ORNAMENTS[CARDS[i].id] || []).forEach(function (o, k) {
-          orn.appendChild(makeLayer(o.src, {
-            left: o.x + '%', top: o.y + '%', width: o.w + '%', height: 'auto'
-          }, o.lift, o.bob, k));
-        });
-      }
-      el.addEventListener('click', function () {
-        // 指针捕获时 click 不会落到卡片上，真正的轻点判定在 endDrag 里；
-        // 这里只兜底处理键盘/辅助技术合成出来的 click
-        if (suppressClick || downCard) return;
-        if (i === active) toggleFlip(); else select(i);
-      });
-      scene.appendChild(el);
-      cardsEls.push(el);
+  // 卡片按需搭建：首屏只搭入画的那几张，其余在空闲时间一张张补。
+  // built 与 cardsEls 都保持稀疏数组 —— 索引就是卡片序号，forEach 会跳过还没搭的空位。
+  var built = [];
 
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'thumb';
-      btn.setAttribute('aria-label', '看看「' + CARDS[i].name + '」');
-      btn.innerHTML = '<img src="' + CARDS[i].cover + '" alt="" />';
-      btn.addEventListener('click', function () { select(i); });
-      thumbs.appendChild(btn);
+  function fillCard(el, i) {
+    var c = card(i);
+    el.querySelector('.card-caption').textContent = c.caption || '';
+    el.querySelector('.back-title').textContent = c.to ? c.to + '：' : c.name;
+    el.querySelector('.back-line').textContent = c.body;
+    var sign = el.querySelector('.back-sign');
+    sign.textContent = c.sign ? '- ' + c.sign : '';
+    el.querySelector('.back-paper').style.setProperty('--msg-font', FONTS[c.font] || FONTS.kai);
+  }
+
+  function buildCard(i) {
+    if (built[i]) return;
+    built[i] = true;
+
+    var el = document.createElement('article');
+    el.className = 'card';
+    el.dataset.index = String(i);
+    var layers = window.CARD_LAYERS && window.CARD_LAYERS[CARDS[i].id];
+    var frontSrc = layers ? layers.base : CARDS[i].cover;
+    el.innerHTML =
+      '<div class="card-tilt"><div class="card-inner">' +
+        '<div class="card-face card-front">' +
+          '<div class="card-sheet">' +
+            '<img class="card-base" src="' + frontSrc + '" alt="' + CARDS[i].name + '贺卡" draggable="false" decoding="async"' +
+              (i === active ? ' fetchpriority="high"' : '') + ' />' +
+            '<div class="card-light"></div>' +
+            '<div class="card-sheen"></div>' +
+          '</div>' +
+          '<div class="card-layers"></div>' +
+          '<div class="card-caption"></div>' +
+        '</div>' +
+        '<div class="card-face card-back">' +
+          '<div class="back-paper">' +
+            '<span class="back-kicker">For you</span>' +
+            '<h2 class="back-title"></h2>' +
+            '<p class="back-line"></p>' +
+            '<p class="back-sign"></p>' +
+          '</div>' +
+        '</div>' +
+      '</div></div>';
+    if (layers) {
+      var front = el.querySelector('.card-layers');
+      var size = layers.size || [940, 1316];
+      layers.items.forEach(function (item, k) {
+        front.appendChild(makeLayer(item.src, {
+          left: item.x / size[0] * 100 + '%',
+          top: item.y / size[1] * 100 + '%',
+          width: item.w / size[0] * 100 + '%',
+          height: item.h / size[1] * 100 + '%'
+        }, item.lift, item.bob, k));
+      });
+    } else {
+      // 衍生贺卡没有源站分层，用金箔星片做几层浮起装饰，保持同一个材质系统
+      var orn = el.querySelector('.card-layers');
+      (ORNAMENTS[CARDS[i].id] || []).forEach(function (o, k) {
+        orn.appendChild(makeLayer(o.src, {
+          left: o.x + '%', top: o.y + '%', width: o.w + '%', height: 'auto'
+        }, o.lift, o.bob, k));
+      });
+    }
+    el.addEventListener('click', function () {
+      // 指针捕获时 click 不会落到卡片上，真正的轻点判定在 endDrag 里；
+      // 这里只兜底处理键盘/辅助技术合成出来的 click
+      if (suppressClick || downCard) return;
+      if (i === active) toggleFlip(); else select(i);
     });
-    refreshContent();
+    scene.appendChild(el);
+    cardsEls[i] = el;
+    fillCard(el, i);
+    // 新卡落地就摆到扇面位置，别先叠在正中再等下一次 layout；
+    // 拖动中不重排，免得把手上那段位移弹回去
+    if (!dragStart) layout();
+  }
+
+  function buildThumb(i) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'thumb';
+    btn.setAttribute('aria-label', '看看「' + CARDS[i].name + '」');
+    // 缩略图只有 32px 宽，用 180px 的背景小图（4~8KB）就够了；
+    // 用封面原图会把九张 940px 的大图全部拉到首屏，等于把后台加载又拽回前台
+    btn.innerHTML = '<img src="assets/cards/bg/' + CARDS[i].id + '.webp" alt="" width="32" height="44" decoding="async" />';
+    btn.addEventListener('click', function () { select(i); });
+    thumbs.appendChild(btn);
+  }
+
+  function build() {
+    for (var i = 0; i < n; i++) buildThumb(i);
+    // 首屏只搭当前这张与左右各两张：这五张会入画
+    for (var k = -2; k <= 2; k++) buildCard((active + k + n) % n);
   }
 
   function refreshContent() {
-    cardsEls.forEach(function (el, i) {
-      var c = card(i);
-      el.querySelector('.card-caption').textContent = c.caption || '';
-      el.querySelector('.back-title').textContent = c.to ? c.to + '：' : c.name;
-      el.querySelector('.back-line').textContent = c.body;
-      var sign = el.querySelector('.back-sign');
-      sign.textContent = c.sign ? '- ' + c.sign : '';
-      el.querySelector('.back-paper').style.setProperty('--msg-font', FONTS[c.font] || FONTS.kai);
-    });
+    cardsEls.forEach(fillCard);
   }
 
   function layout(dx) {
@@ -657,12 +677,15 @@
     flipped = false;
     stage.classList.remove('is-open');
     setBookOpen(false);
+    // 这张可能还在后台队列里，先补上再摆位
+    buildCard(active);
     layout();
     syncThumbs();
     syncHint();
     syncFlipButton();
     applyBook(0);
-    buildLeaf();
+    // 书合着的时候合页不可见，等 openBook 时再搭，省一次首屏的切片与整页克隆
+    if (wasFlipped) buildLeaf();
     if (ready) play(wasFlipped ? 'close' : 'switch');
     history.replaceState(null, '', '#card=' + CARDS[active].id);
   }
@@ -1020,7 +1043,11 @@
   window.addEventListener('resize', function () {
     layout();
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(function () { buildLeaf(); buildLeftFx(); fitRightPage(); }, 180);
+    resizeTimer = setTimeout(function () {
+      if (flipped || bookF > .001) buildLeaf();
+      buildLeftFx();
+      fitRightPage();
+    }, 180);
   });
 
   // ---------- init ----------
@@ -1058,6 +1085,65 @@
   window.CARD_COVERS = {};
   CARDS.forEach(function (c) { window.CARD_COVERS[c.id] = c.cover; });
   window.CARD_ORNAMENTS = ORNAMENTS;
-  window.__galleryReady = true;
-  window.dispatchEvent(new Event('gallery:ready'));
+  window.__galleryReady = false;
+
+  // ---------- 首屏遮罩 / 后台补卡 ----------
+  // 遮罩期间同时做两件事：等入画五张封面解码、空闲时把剩下四张补齐（补齐才发
+  // gallery:ready，WebGL 导入时要抓全九张 .card）。两者都好了、且遮罩已显示满
+  // 最低时长，才发 gallery:first-paint 淡出 —— 太快会闪一下，反而像没加载完。
+  var painted = false;
+  function reveal() {
+    if (painted) return;
+    painted = true;
+    // 等这一帧真画出来再撤，别在封面还没上屏时就把遮罩拿走
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        window.dispatchEvent(new Event('gallery:first-paint'));
+      });
+    });
+  }
+  var visibleImgs = [];
+  cardsEls.forEach(function (el) {
+    var img = el && el.querySelector('.card-base');
+    if (img) visibleImgs.push(img);
+  });
+  var decodes = visibleImgs.map(function (img) {
+    return img.decode ? img.decode().catch(function () {}) : Promise.resolve();
+  });
+  var rest = [];
+  for (var r = 0; r < n; r++) if (!built[r]) rest.push(r);
+  var restDone;
+  var restReady = new Promise(function (resolve) { restDone = resolve; });
+  function finishBuild() {
+    if (!dragStart) layout();
+    window.__galleryReady = true;
+    window.dispatchEvent(new Event('gallery:ready'));
+    restDone();
+  }
+  function whenIdle(fn) {
+    if ('requestIdleCallback' in window) requestIdleCallback(fn, { timeout: 1200 });
+    else setTimeout(fn, 80);
+  }
+  function buildRest() {
+    if (!rest.length) { finishBuild(); return; }
+    var t0 = performance.now();
+    // 一次 12ms 以内，超了就下一段空档继续，主线程不被长任务堵住
+    do { buildCard(rest.shift()); } while (rest.length && performance.now() - t0 < 12);
+    whenIdle(buildRest);
+  }
+
+  function timeout(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+  // 遮罩最低显示时长：本地/缓存命中时几十毫秒就绪，撤得太快会像闪屏
+  var bootAt = window.__bootAt || Date.now();
+  var minBoot = Math.max(0, 1500 - (Date.now() - bootAt));
+  Promise.all([
+    Promise.race([Promise.all(decodes), timeout(1600)]),   // 入画封面解码，网络慢也别一直挡着
+    Promise.race([restReady, timeout(2400)]),              // 九张全搭完（WebGL 导入要全叠卡）
+    timeout(minBoot)
+  ]).then(reveal);
+
+  // 补卡和遮罩并行：用户还在看动画时，剩下四张就搭好了
+  whenIdle(buildRest);
 })();

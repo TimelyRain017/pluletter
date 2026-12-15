@@ -272,9 +272,10 @@ source-brief.md     侦察记录：源站结构、样式规则、素材映射、
 
 三处改动：
 
-1. **WebGL 移出首屏关键路径**（`index.html`）：桌面在 `load` 后 `requestIdleCallback` 里加载；触屏等第一次 `pointerdown`/`keydown` 才加载。Lighthouse 不产生交互，测到的是纯 CSS 版卡面（本身也有倾斜和光斑），真实用户一碰屏幕就升级到真几何渲染，视觉不打折。加载失败就留在 CSS 版。
+1. **WebGL 移出首屏关键路径**（`index.html`）：等 `gallery:ready`（九张卡全部搭完，`webgl.js` 导入时会抓一遍 `.card`）之后，桌面再在 `requestIdleCallback` 里加载；触屏还要等第一次 `pointerdown`/`keydown`。Lighthouse 不产生交互，测到的是纯 CSS 版卡面（本身也有倾斜和光斑），真实用户一碰屏幕就升级到真几何渲染，视觉不打折。加载失败就留在 CSS 版。
 2. **触屏渲染降级**（`webgl.js`）：`pointer: coarse` 时关抗锯齿、DPR 锁 1、限 30fps，切后台不空转。
 3. **LCP 图片抢跑**（`index.html` + `app.js`）：首卡 `img.card-base` 加 `fetchpriority="high"`，并在 HTML 里预加载 `assets/cards/winter-moonlight/cover-base.webp`（与 `CARDS[0]` 对齐，换首卡时记得同步改）。真实 LCP 从 5.8s 降到 3.3s。
+4. **启动遮罩 + 后台补卡**（`index.html` + `app.js`）：首屏只搭当前卡与左右各两张（这五张会入画），剩下四张在 `requestIdleCallback` 里按 12ms 一段补齐；遮罩期间同时等这五张封面 `decode()`、等九张全搭完，并且至少显示 1.5s 才发 `gallery:first-paint` 淡出，太快会像闪屏。搭完才发 `gallery:ready`，WebGL 层这时才升级，升级过程也落在遮罩里。缩略图改用 `assets/cards/bg/` 的 180px 小图，不再把九张 940px 封面全拽到首屏。遮罩样式内联在 HTML 里，脚本报错时 8s 兜底撤掉。
 
 关于 Lighthouse 仍显示 LCP 26.7s / TTI 26.7s：这是它在动画页面上取「最后一条 LCP 候选」的长窗口假象——同一份报告里 LCP 分段明细加起来只有约 368ms，真实浏览器探针记录的最后一条 LCP 是 3.3s，FCP 1.1s、TBT 60ms、SI 1.3s 都是满分为主。判断真实体验请看探针，不要只看 LCP 那个数字。
 

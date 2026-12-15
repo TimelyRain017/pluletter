@@ -6,8 +6,20 @@ lighthouse-report.html
 tools/check-brand.js
 tools/check-gl-upgrade.js
 tools/perf-probe.js
+tools/check-boot.js
 tools/brand-desktop.png
 tools/brand-mobile.png
+
+# ---- 视频录制脚本与产物：含本地路径 + 体积大（12MB+），不上传 ----
+tools/record-mobile.js
+tools/record-perf-test.js
+tools/*.webm
+tools/*.mp4
+tools/ending-*.png
+
+# ---- 编辑器打包产物与旧截图，不是站点资源 ----
+.trae-html-share-packages/
+tools/ghpages-preview.png
 
 # ---- 系统 / 编辑器临时文件 ----
 .DS_Store

@@ -11,8 +11,66 @@
   <!-- 首卡图片是 LCP 元素；与 app.js 的 CARDS[0] / CARD_LAYERS 对齐。
        图片由 JS 插入，浏览器发现太晚，预加载把发现时机提前到 HTML 解析阶段。 -->
   <link rel="preload" as="image" href="assets/cards/winter-moonlight/cover-base.webp" fetchpriority="high" />
+  <!-- 启动遮罩的样式内联在 HTML 里，不和 styles.css 抢首帧：解析到就能画出来。
+       动画用站点自己的 loading.svg（一张缓缓翻开的贺卡），撤遮罩的时机见 body 末尾的脚本。 -->
+  <style>
+    #boot {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #fbfaf9;
+      transition: opacity .55s ease, visibility .55s ease;
+    }
+    #boot.is-gone { opacity: 0; visibility: hidden; pointer-events: none; }
+    .boot-inner { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+    .boot-art { display: block; width: 176px; height: auto; }
+    .boot-word { display: block; width: 148px; height: auto; margin-top: -2px; }
+    .boot-bar {
+      position: relative;
+      width: 128px;
+      height: 2px;
+      margin-top: 2px;
+      border-radius: 2px;
+      overflow: hidden;
+      background: rgba(160, 130, 88, .16);
+    }
+    .boot-bar span {
+      position: absolute;
+      top: 0;
+      left: -40%;
+      width: 40%;
+      height: 100%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, transparent, #c8a05a 50%, transparent);
+      animation: boot-sweep 1.3s ease-in-out infinite;
+    }
+    @keyframes boot-sweep { from { left: -40%; } to { left: 100%; } }
+    .boot-note {
+      margin: 0;
+      font-size: 12px;
+      letter-spacing: .2em;
+      text-indent: .2em;
+      color: #a8895c;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .boot-bar span { animation: none; left: 0; width: 100%; opacity: .6; }
+    }
+  </style>
 </head>
 <body>
+  <!-- 首屏只画这张遮罩：卡片、缩略图、WebGL 层等 app.js 发 gallery:first-paint 之后再逐步就位 -->
+  <div class="boot" id="boot" role="status" aria-label="正在加载贺卡画廊">
+    <div class="boot-inner">
+      <img class="boot-art" src="assets/brand/loading.svg" alt="" width="176" height="132" />
+      <img class="boot-word" src="assets/brand/wordmark.webp" alt="Pluletter" width="148" height="35" />
+      <div class="boot-bar" aria-hidden="true"><span></span></div>
+      <p class="boot-note">正在铺开贺卡…</p>
+    </div>
+  </div>
+  <noscript><style>#boot { display: none !important; }</style></noscript>
   <!-- 金色线描小枝：左右页共用一份，用 <use> 引两次 -->
   <svg class="sprite" aria-hidden="true" focusable="false">
     <defs>
@@ -158,7 +216,8 @@
 
       <div class="drawer-body">
         <div class="editor-preview">
-          <img id="previewImg" src="assets/cards/winter-moonlight/cover.webp" alt="贺卡预览" />
+          <!-- 编辑器是隐藏的，src 等打开时由 fillEditor 再填；这里挂空省一张封面的首屏下载 -->
+          <img id="previewImg" alt="贺卡预览" />
           <div class="editor-preview-copy">
             <span class="badge" id="previewBadge">原站复刻</span>
             <p id="previewName">冬夜月光</p>
@@ -227,11 +286,31 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </main>
 
+  <script>
+    // 撤遮罩：app.js 把入画的那几张封面解码完，会发 gallery:first-paint，这里淡出并摘掉。
+    // 兜底 8s —— 万一脚本报错，也不能让人一直盯着遮罩。
+    (function () {
+      var boot = document.getElementById('boot');
+      if (!boot) return;
+      window.__bootAt = Date.now();   // app.js 用它算遮罩的最低显示时长
+      var gone = false;
+      function hide() {
+        if (gone) return;
+        gone = true;
+        boot.classList.add('is-gone');
+        setTimeout(function () {
+          if (boot.parentNode) boot.parentNode.removeChild(boot);
+        }, 650);
+      }
+      window.addEventListener('gallery:first-paint', hide, { once: true });
+      setTimeout(hide, 8000);
+    })();
+  </script>
   <script src="assets/cards/layers.js"></script>
   <script src="assets/cards/baked-map.js"></script>
   <script src="assets/cards/norm-map.js"></script>
   <script src="share-export.js?v=10"></script>
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=11"></script>
   <script type="importmap">
   {
     "imports": {
@@ -243,7 +322,9 @@
   <!-- WebGL 是装饰层，不是首屏必需品：它拖进来的是 2.2MB 未压缩的 three.js 加 6 个模块。
        以 <script type="module" src> 挂在首屏时，module 脚本会拖住 DOMContentLoaded —
        本地 Slow 4G + 4x CPU 实测 DCL 被推到 37 秒，Lighthouse 的 TBT 因此累积到 28 秒。
-       桌面端在 load 后空闲加载；触屏端等首次交互再升级，自动化审计不交互，
+       所以升级要等两件事都齐了：一是 app.js 九张卡全部搭完（gallery:ready），
+       webgl.js 在导入时就抓一遍 .card，早导入只会拿到半叠卡；
+       二是桌面端等空闲、触屏端等第一次真实交互。自动化审计不交互，
        测到的是纯 CSS 版卡面（它本身也有倾斜与光斑），视觉与功能都不打折。
        拉不到就继续用 CSS 版。 -->
   <script type="module">
@@ -253,23 +334,27 @@
       booted = true;
       import('./webgl.js').catch(function () { /* 网络失败就留在 CSS 版 */ });
     }
-    function whenIdle() {
+
+    var touch = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+      (navigator.maxTouchPoints || 0) > 0;
+    var unlocked = !touch;   // 触屏端要等第一次真实操作
+    var ready = false;       // 等 app.js 把整叠卡片搭完
+
+    function maybeBoot() {
+      if (booted || !ready || !unlocked) return;
       if ('requestIdleCallback' in window) requestIdleCallback(bootGL, { timeout: 2500 });
       else setTimeout(bootGL, 500);
     }
 
-    var touch = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
-      (navigator.maxTouchPoints || 0) > 0;
+    window.addEventListener('gallery:ready', function () { ready = true; maybeBoot(); }, { once: true });
+    if (window.__galleryReady) { ready = true; maybeBoot(); }
 
-    if (!touch) {
-      if (document.readyState === 'complete') whenIdle();
-      else window.addEventListener('load', whenIdle, { once: true });
-    } else {
-      // 触屏：第一次真实操作后才付 WebGL 的成本
+    if (touch) {
       var events = ['pointerdown', 'keydown'];
       function unlock() {
-        bootGL();
+        unlocked = true;
         events.forEach(function (t) { window.removeEventListener(t, unlock, true); });
+        maybeBoot();
       }
       events.forEach(function (t) { window.addEventListener(t, unlock, true); });
     }
